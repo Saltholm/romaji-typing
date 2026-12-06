@@ -149,42 +149,56 @@ type Screen = { name: 'menu' } | { name: 'play'; course: Course };
 // キーボードを除いた見えている高さ（visualViewport）に合わせて画面を縮める。
 type VisualViewportLike = {
   height: number;
+  pageTop: number;
   addEventListener: (type: string, fn: () => void) => void;
   removeEventListener: (type: string, fn: () => void) => void;
 };
 
-function useVisibleHeight(): number | null {
-  const [height, setHeight] = useState<number | null>(null);
+type VisibleArea = { height: number; top: number };
+
+/**
+ * 実際に見えている範囲（キーボードを除いた部分）の高さと位置。
+ * 入力欄をタップすると Safari がページを上にずらすことがあるので、そのずれ（pageTop）も追いかける。
+ */
+function useVisibleArea(): VisibleArea | null {
+  const [area, setArea] = useState<VisibleArea | null>(null);
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     const g = globalThis as unknown as {
       visualViewport?: VisualViewportLike;
-      scrollTo?: (x: number, y: number) => void;
+      addEventListener: (type: string, fn: () => void) => void;
+      removeEventListener: (type: string, fn: () => void) => void;
     };
     const vv = g.visualViewport;
     if (!vv) return;
-    const update = () => {
-      setHeight(vv.height);
-      g.scrollTo?.(0, 0); // キーボードを出したときにページがずれるのを戻す
-    };
+    const update = () => setArea({ height: vv.height, top: vv.pageTop });
     update();
     vv.addEventListener('resize', update);
     vv.addEventListener('scroll', update);
+    g.addEventListener('scroll', update);
     return () => {
       vv.removeEventListener('resize', update);
       vv.removeEventListener('scroll', update);
+      g.removeEventListener('scroll', update);
     };
   }, []);
-  return height;
+  return area;
 }
+
+export const APP_VERSION = 'v6';
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>({ name: 'menu' });
-  const visibleHeight = useVisibleHeight();
+  const area = useVisibleArea();
   const [playKey, setPlayKey] = useState(0);
 
   return (
-    <View style={[styles.root, visibleHeight !== null && { maxHeight: visibleHeight }]}>
+    <View
+      style={[
+        styles.root,
+        area !== null && { maxHeight: area.height, transform: [{ translateY: area.top }] },
+      ]}
+    >
       <StatusBar style="light" />
       {screen.name === 'menu' ? (
         <MenuScreen
@@ -228,6 +242,7 @@ function MenuScreen({ onSelect }: { onSelect: (c: Course) => void }) {
         ヒント：iPhoneの「設定」→「一般」→「キーボード」で{'\n'}
         「ライブ変換」をオフにすると、勝手に漢字にならず練習しやすくなります。
       </Text>
+      <Text style={styles.version}>{APP_VERSION}</Text>
     </View>
   );
 }
@@ -495,6 +510,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   secondaryLabel: { color: C.text, fontSize: 16 },
+  version: { color: C.dim, fontSize: 12, textAlign: 'center', marginTop: 8 },
   note: { color: C.sub, fontSize: 13, lineHeight: 20, marginTop: 16, textAlign: 'center' },
 
   play: { flex: 1, paddingTop: 56, paddingBottom: 10, paddingHorizontal: 16 },

@@ -10,7 +10,7 @@ import {
   TextInputInstance,
   View,
 } from 'react-native';
-import { getMatcher } from './src/romaji';
+import { judge, romajiLength } from './src/judge';
 import { COURSES, Course, Word, pickWords } from './src/words';
 
 // ---------- ゲームの状態 ----------
@@ -19,70 +19,93 @@ type Game = {
   course: Course;
   words: Word[];
   index: number;
-  typed: string;
+  /** 入力欄の中身（日本語キーボードなら「かんj」のように未確定の英字が混ざる） */
+  value: string;
+  /** 日本語入力で変換中（未確定）か */
+  composing: boolean;
+  /** いま間違った状態か */
+  invalid: boolean;
+  /** 次へ進んだ直後に遅れて届く「前のお題の入力」を無視するため */
+  ignoreValue: string | null;
+  /** 打ち終えたお題のキー数の合計 */
   correct: number;
   misses: number;
   missKeys: Record<string, number>;
   startedAt: number | null;
   finishedAt: number | null;
-  wrongKeyboard: boolean;
 };
 
-type Action = { type: 'key'; ch: string; now: number };
+type Action =
+  | { type: 'input'; value: string; now: number }
+  | { type: 'composing'; composing: boolean; value: string; now: number };
 
 function newGame(course: Course): Game {
   return {
     course,
     words: pickWords(course),
     index: 0,
-    typed: '',
+    value: '',
+    composing: false,
+    invalid: false,
+    ignoreValue: null,
     correct: 0,
     misses: 0,
     missKeys: {},
     startedAt: null,
     finishedAt: null,
-    wrongKeyboard: false,
   };
 }
 
 function reducer(state: Game, action: Action): Game {
   if (state.finishedAt) return state;
-  const ch = action.ch.toLowerCase();
-  if (ch === ' ' || ch === '\n') return state;
-  if (!/^[\x21-\x7e]$/.test(ch)) {
-    // かな入力モードのキーボードで打たれた
-    return { ...state, wrongKeyboard: true };
+  const composing = action.type === 'composing' ? action.composing : state.composing;
+  const value = action.value;
+  if (state.ignoreValue !== null && value === state.ignoreValue) {
+    return { ...state, composing };
   }
+
   const word = state.words[state.index];
-  const matcher = getMatcher(word.kana);
-  const startedAt = state.startedAt ?? action.now;
-  const next = matcher(state.typed + ch);
+  const before = judge(word, state.value);
+  const after = judge(word, value);
+  const next: Game = {
+    ...state,
+    value,
+    composing,
+    ignoreValue: null,
+    invalid: !after.valid,
+    startedAt: state.startedAt ?? (value ? action.now : null),
+  };
 
-  if (!next) {
-    const expected = matcher(state.typed)?.rest[0] ?? '?';
-    return {
-      ...state,
-      startedAt,
-      misses: state.misses + 1,
-      missKeys: { ...state.missKeys, [expected]: (state.missKeys[expected] ?? 0) + 1 },
-      wrongKeyboard: false,
-    };
+  // 正しい状態から間違った状態になった瞬間を1ミスとして数える
+  if (!after.valid && !state.invalid) {
+    const expected = before.rest[0] ?? '?';
+    next.misses += 1;
+    next.missKeys = { ...state.missKeys, [expected]: (state.missKeys[expected] ?? 0) + 1 };
   }
 
-  const base = { ...state, startedAt, correct: state.correct + 1, wrongKeyboard: false };
-  if (next.rest === '') {
+  // 打ち終わっていて、変換中でなければ次のお題へ
+  if (after.complete && !composing) {
     const isLast = state.index + 1 >= state.words.length;
     return {
-      ...base,
+      ...next,
+      correct: state.correct + romajiLength(word),
       index: isLast ? state.index : state.index + 1,
-      typed: '',
+      value: '',
+      invalid: false,
+      ignoreValue: value,
       finishedAt: isLast ? action.now : null,
     };
   }
-  return { ...base, typed: state.typed + ch };
+  return next;
 }
 
 // ---------- 画面 ----------
+
+type DomInput = {
+  value: string;
+  addEventListener: (type: string, fn: () => void) => void;
+  removeEventListener: (type: string, fn: () => void) => void;
+};
 
 type Screen = { name: 'menu' } | { name: 'play'; course: Course };
 
@@ -128,7 +151,8 @@ function MenuScreen({ onSelect }: { onSelect: (c: Course) => void }) {
         </Pressable>
       ))}
       <Text style={styles.note}>
-        英字（QWERTY）キーボードで入力します。{'\n'}
+        日本語キーボードのローマ字入力で打ちます。{'\n'}
+        打ち終わったら「確定」で次へ進みます。{'\n'}
         「し = shi / si」「ん = nn」など、どの打ち方でもOKです。
       </Text>
     </View>
@@ -151,6 +175,12 @@ function PlayScreen({
   const [focused, setFocused] = useState(false);
   const isWeb = Platform.OS === 'web';
 
+  const send = (type: 'input' | 'end' | 'start', value: string) => {
+    const t = Date.now();
+    if (type === 'input') dispatch({ type: 'input', value, now: t });
+    else dispatch({ type: 'composing', composing: type === 'start', value, now: t });
+  };
+
   // ミスしたら一瞬赤くする
   useEffect(() => {
     if (game.misses === 0) return;
@@ -166,21 +196,39 @@ function PlayScreen({
     return () => clearInterval(t);
   }, [game.startedAt, game.finishedAt]);
 
+  // Web では日本語入力の「変換中」「確定」を拾う
+  useEffect(() => {
+    if (!isWeb) return;
+    const el = inputRef.current as unknown as DomInput | null;
+    if (!el?.addEventListener) return;
+    const onStart = () => send('start', el.value);
+    const onEnd = () => send('end', el.value);
+    el.addEventListener('compositionstart', onStart);
+    el.addEventListener('compositionend', onEnd);
+    return () => {
+      el.removeEventListener('compositionstart', onStart);
+      el.removeEventListener('compositionend', onEnd);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 次のお題に進んだら入力欄を空にする
+  useEffect(() => {
+    if (game.value === '') inputRef.current?.clear();
+  }, [game.index, game.value]);
+
   if (game.finishedAt) {
     return <ResultScreen game={game} onRetry={onRetry} onMenu={onMenu} />;
   }
 
   const word = game.words[game.index];
-  const progress = getMatcher(word.kana)(game.typed)!;
-  const nextKey = progress.rest[0] ?? '';
+  const j = judge(word, game.value);
   const elapsed = game.startedAt ? Math.max(0, now - game.startedAt) / 1000 : 0;
 
-  const handleChange = (text: string) => {
-    if (!text) return;
-    inputRef.current?.clear();
-    const t = Date.now();
-    for (const ch of text) dispatch({ type: 'key', ch, now: t });
-  };
+  let nextKey = '';
+  if (!j.valid) nextKey = '⌫';
+  else if (j.complete) nextKey = game.composing ? '確定' : '';
+  else nextKey = j.rest[0]?.toUpperCase() ?? '';
 
   return (
     <KeyboardAvoidingView
@@ -205,20 +253,31 @@ function PlayScreen({
           {word.text}
         </Text>
         <Text style={styles.kanaText}>
-          <Text style={styles.done}>{word.kana.slice(0, progress.kanaDone)}</Text>
-          {word.kana.slice(progress.kanaDone)}
+          <Text style={styles.done}>{word.kana.slice(0, j.kanaDone)}</Text>
+          {word.kana.slice(j.kanaDone)}
         </Text>
-        <Text style={styles.romajiText}>
-          <Text style={styles.typed}>{game.typed}</Text>
-          <Text style={styles.nextChar}>{nextKey}</Text>
-          <Text>{progress.rest.slice(1)}</Text>
+        {j.valid && !j.complete && (
+          <Text style={styles.romajiText}>
+            <Text style={styles.typed}>{j.pending}</Text>
+            <Text style={styles.nextChar}>{j.rest[0]}</Text>
+            <Text>{j.rest.slice(1)}</Text>
+          </Text>
+        )}
+        <Text style={[styles.echo, game.invalid && styles.echoInvalid]} numberOfLines={1}>
+          {game.value || ' '}
         </Text>
       </Pressable>
 
       <View style={styles.nextKeyBox}>
         <Text style={styles.nextKeyLabel}>次のキー</Text>
-        <Text style={styles.nextKey}>{nextKey.toUpperCase()}</Text>
+        <Text style={[styles.nextKey, nextKey.length > 1 && styles.nextKeyWord]}>
+          {nextKey || ' '}
+        </Text>
       </View>
+
+      {game.invalid && (
+        <Text style={styles.warning}>まちがえた所まで消して、打ち直してください</Text>
+      )}
 
       {!focused && (
         <Pressable style={styles.tapToStart} onPress={() => inputRef.current?.focus()}>
@@ -228,27 +287,20 @@ function PlayScreen({
         </Pressable>
       )}
 
-      {game.wrongKeyboard && (
-        <Text style={styles.warning}>
-          キーボードを英字（ABC）に切り替えてください
-        </Text>
-      )}
-
       <TextInput
         ref={inputRef}
         style={styles.hiddenInput}
         autoFocus={!isWeb}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
-        // Web（iPhoneのSafari）ではパスワード欄にすると英字キーボードに固定される
-        secureTextEntry={isWeb}
         autoCapitalize="none"
         autoCorrect={false}
         autoComplete="off"
         spellCheck={false}
-        keyboardType={Platform.OS === 'android' ? 'visible-password' : 'ascii-capable'}
+        // アプリ版は変換中の状態が取れないので英字キーボードにする
+        keyboardType={isWeb ? 'default' : Platform.OS === 'android' ? 'visible-password' : 'ascii-capable'}
         submitBehavior="submit"
-        onChangeText={handleChange}
+        onChangeText={(text) => send('input', text)}
       />
     </KeyboardAvoidingView>
   );
@@ -395,6 +447,9 @@ const styles = StyleSheet.create({
   nextKeyBox: { alignItems: 'center', marginTop: 12 },
   nextKeyLabel: { color: C.sub, fontSize: 12 },
   nextKey: { color: C.accent, fontSize: 40, fontWeight: '800' },
+  nextKeyWord: { fontSize: 32 },
+  echo: { color: C.good, fontSize: 18, minHeight: 24 },
+  echoInvalid: { color: '#ff6b81' },
   warning: { color: C.warn, textAlign: 'center', fontSize: 14, marginTop: 4 },
   // fontSize 16 未満だと iPhone の Safari がフォーカス時にズームしてしまう
   hiddenInput: {

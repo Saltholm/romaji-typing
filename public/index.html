@@ -32,6 +32,37 @@
         flex: 1;
       }
     </style>
+    <!-- 新しい版が公開されていたら自動で切り替える（iPhone のホーム画面アプリは古い版を持ち続けやすいため） -->
+    <script>
+      (function () {
+        var BUNDLE = /\/_expo\/static\/js\/web\/[^"']+\.js/;
+        function loadedBundle() {
+          var s = document.querySelector('script[src*="/_expo/static/js/web/"]');
+          var m = s && s.getAttribute('src').match(BUNDLE);
+          return m && m[0];
+        }
+        function check() {
+          var current = loadedBundle();
+          if (!current) return;
+          fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' })
+            .then(function (r) { return r.ok ? r.text() : ''; })
+            .then(function (html) {
+              var m = html.match(BUNDLE);
+              if (!m || m[0] === current) return;
+              var key = 'updated-to:' + m[0];
+              if (sessionStorage.getItem(key)) return; // 何度も切り替えようとしない
+              sessionStorage.setItem(key, '1');
+              // 別の URL にすることで、保存されている古いページを使わずに読み直す
+              location.replace(location.pathname + '?v=' + Date.now());
+            })
+            .catch(function () {});
+        }
+        window.addEventListener('load', check);
+        document.addEventListener('visibilitychange', function () {
+          if (!document.hidden) check();
+        });
+      })();
+    </script>
   </head>
 
   <body>

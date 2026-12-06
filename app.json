@@ -1,13 +1,14 @@
 {
   "expo": {
-    "name": "Smartphone-typing",
+    "name": "ローマ字タイピング",
     "slug": "Smartphone-typing",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": false,
+      "bundleIdentifier": "jp.romajityping.app7k3q"
     },
     "android": {
       "adaptiveIcon": {
@@ -19,7 +20,13 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "output": "single",
+      "name": "ローマ字タイピング",
+      "shortName": "ローマ字"
+    },
+    "experiments": {
+      "baseUrl": "/romaji-typing"
     }
   }
 }

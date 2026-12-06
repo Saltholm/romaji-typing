@@ -145,12 +145,46 @@ type DomInput = {
 
 type Screen = { name: 'menu' } | { name: 'play'; course: Course };
 
+// iPhone の Safari ではキーボードが画面に重なるだけで、画面の高さは変わらない。
+// キーボードを除いた見えている高さ（visualViewport）に合わせて画面を縮める。
+type VisualViewportLike = {
+  height: number;
+  addEventListener: (type: string, fn: () => void) => void;
+  removeEventListener: (type: string, fn: () => void) => void;
+};
+
+function useVisibleHeight(): number | null {
+  const [height, setHeight] = useState<number | null>(null);
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const g = globalThis as unknown as {
+      visualViewport?: VisualViewportLike;
+      scrollTo?: (x: number, y: number) => void;
+    };
+    const vv = g.visualViewport;
+    if (!vv) return;
+    const update = () => {
+      setHeight(vv.height);
+      g.scrollTo?.(0, 0); // キーボードを出したときにページがずれるのを戻す
+    };
+    update();
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    return () => {
+      vv.removeEventListener('resize', update);
+      vv.removeEventListener('scroll', update);
+    };
+  }, []);
+  return height;
+}
+
 export default function App() {
   const [screen, setScreen] = useState<Screen>({ name: 'menu' });
+  const visibleHeight = useVisibleHeight();
   const [playKey, setPlayKey] = useState(0);
 
   return (
-    <View style={styles.root}>
+    <View style={[styles.root, visibleHeight !== null && { maxHeight: visibleHeight }]}>
       <StatusBar style="light" />
       {screen.name === 'menu' ? (
         <MenuScreen
@@ -306,12 +340,6 @@ function PlayScreen({
             <Text>{j.rest.slice(1)}</Text>
           </Text>
         )}
-        <Text
-          style={[styles.echo, game.invalid && styles.echoInvalid, game.converted && styles.echoConverted]}
-          numberOfLines={1}
-        >
-          {game.value || ' '}
-        </Text>
       </Pressable>
 
       <View style={styles.nextKeyBox}>
@@ -321,27 +349,30 @@ function PlayScreen({
         </Text>
       </View>
 
+      {/* 余白を広げて、入力欄をキーボードのすぐ上に押し下げる */}
+      <View style={styles.spacer} />
+
       {game.converted && (
         <Text style={styles.warning}>
           変換されています。そのまま確定すると、変換前のひらがなに戻ります
         </Text>
       )}
-
       {game.invalid && (
         <Text style={styles.warning}>まちがえた所まで消して、打ち直してください</Text>
       )}
 
-      {!focused && (
-        <Pressable style={styles.tapToStart} onPress={() => inputRef.current?.focus()}>
-          <Text style={styles.tapToStartText}>
-            {game.startedAt ? 'タップして再開' : 'タップしてスタート'}
-          </Text>
-        </Pressable>
-      )}
-
       <TextInput
         ref={inputRef}
-        style={styles.hiddenInput}
+        style={[
+          styles.inputBox,
+          focused && styles.inputBoxFocused,
+          game.invalid && styles.inputInvalid,
+          game.converted && styles.inputConverted,
+        ]}
+        placeholder={
+          focused ? '' : game.startedAt ? 'タップして再開' : 'ここをタップしてスタート'
+        }
+        placeholderTextColor={C.accent}
         autoFocus={!isWeb}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
@@ -466,7 +497,8 @@ const styles = StyleSheet.create({
   secondaryLabel: { color: C.text, fontSize: 16 },
   note: { color: C.sub, fontSize: 13, lineHeight: 20, marginTop: 16, textAlign: 'center' },
 
-  play: { flex: 1, paddingTop: 56, paddingHorizontal: 16 },
+  play: { flex: 1, paddingTop: 56, paddingBottom: 10, paddingHorizontal: 16 },
+  spacer: { flex: 1 },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -500,29 +532,22 @@ const styles = StyleSheet.create({
   nextKeyLabel: { color: C.sub, fontSize: 12 },
   nextKey: { color: C.accent, fontSize: 40, fontWeight: '800' },
   nextKeyWord: { fontSize: 32 },
-  echo: { color: C.good, fontSize: 18, minHeight: 24 },
-  echoInvalid: { color: '#ff6b81' },
-  echoConverted: { color: C.warn },
   warning: { color: C.warn, textAlign: 'center', fontSize: 14, marginTop: 4 },
   // fontSize 16 未満だと iPhone の Safari がフォーカス時にズームしてしまう
-  hiddenInput: {
-    position: 'absolute',
-    width: 1,
-    height: 1,
-    opacity: 0,
-    top: 0,
-    left: 0,
-    fontSize: 16,
-  },
-  tapToStart: {
-    marginTop: 16,
-    borderRadius: 14,
+  inputBox: {
+    backgroundColor: C.card,
+    color: C.good,
+    fontSize: 22,
+    height: 54,
+    borderRadius: 12,
     borderWidth: 2,
-    borderColor: C.accent,
-    paddingVertical: 18,
-    alignItems: 'center',
+    borderColor: C.dim,
+    paddingHorizontal: 14,
+    marginTop: 8,
   },
-  tapToStartText: { color: C.accent, fontSize: 18, fontWeight: '700' },
+  inputBoxFocused: { borderColor: C.accent },
+  inputInvalid: { color: '#ff6b81', borderColor: '#ff6b81' },
+  inputConverted: { color: C.warn, borderColor: C.warn },
 
   rank: { color: C.accent, fontSize: 72, fontWeight: '800', textAlign: 'center' },
   stats: { backgroundColor: C.card, borderRadius: 14, padding: 16, gap: 8 },

@@ -27,6 +27,12 @@ type Game = {
   invalid: boolean;
   /** 次へ進んだ直後に遅れて届く「前のお題の入力」を無視するため */
   ignoreValue: string | null;
+  /** 最後に正しかった入力（変換してしまったときはここに戻す） */
+  lastGood: string;
+  /** 漢字などに変換されている途中か */
+  converted: boolean;
+  /** 入力欄の中身をアプリ側から書き換えるたびに増やす */
+  syncSeq: number;
   /** 打ち終えたお題のキー数の合計 */
   correct: number;
   misses: number;
@@ -48,6 +54,9 @@ function newGame(course: Course): Game {
     composing: false,
     invalid: false,
     ignoreValue: null,
+    lastGood: '',
+    converted: false,
+    syncSeq: 0,
     correct: 0,
     misses: 0,
     missKeys: {},
@@ -55,6 +64,9 @@ function newGame(course: Course): Game {
     finishedAt: null,
   };
 }
+
+// ひらがな・カタカナ・英字・記号以外（＝漢字など）が入っていたら「変換された」とみなす
+const CONVERTED = /[^\u3041-\u309f\u30a0-\u30ffa-zA-Zａ-ｚＡ-Ｚ'\-ー、。？！\s]/;
 
 function reducer(state: Game, action: Action): Game {
   if (state.finishedAt) return state;
@@ -65,15 +77,37 @@ function reducer(state: Game, action: Action): Game {
   }
 
   const word = state.words[state.index];
-  const before = judge(word, state.value);
+  const before = judge(word, state.lastGood);
   const after = judge(word, value);
+  const startedAt = state.startedAt ?? (value ? action.now : null);
+
+  // 漢字などに変換された（打ち間違いではないのでミスにしない）
+  if (!after.complete && CONVERTED.test(value)) {
+    if (composing) {
+      return { ...state, value, composing, converted: true, invalid: false, ignoreValue: null, startedAt };
+    }
+    // 変換したまま確定してしまった → 変換前のひらがなに戻して続きから打てるようにする
+    return {
+      ...state,
+      value: state.lastGood,
+      composing,
+      converted: false,
+      invalid: false,
+      ignoreValue: null,
+      syncSeq: state.syncSeq + 1,
+      startedAt,
+    };
+  }
+
   const next: Game = {
     ...state,
     value,
     composing,
+    converted: false,
     ignoreValue: null,
     invalid: !after.valid,
-    startedAt: state.startedAt ?? (value ? action.now : null),
+    lastGood: after.valid ? value : state.lastGood,
+    startedAt,
   };
 
   // 正しい状態から間違った状態になった瞬間を1ミスとして数える
@@ -93,6 +127,8 @@ function reducer(state: Game, action: Action): Game {
       value: '',
       invalid: false,
       ignoreValue: value,
+      lastGood: '',
+      syncSeq: state.syncSeq + 1,
       finishedAt: isLast ? action.now : null,
     };
   }
@@ -153,7 +189,10 @@ function MenuScreen({ onSelect }: { onSelect: (c: Course) => void }) {
       <Text style={styles.note}>
         日本語キーボードのローマ字入力で打ちます。{'\n'}
         打ち終わったら「確定」で次へ進みます。{'\n'}
-        「し = shi / si」「ん = nn」など、どの打ち方でもOKです。
+        「し = shi / si」「ん = nn」など、どの打ち方でもOKです。{'\n'}
+        {'\n'}
+        ヒント：iPhoneの「設定」→「一般」→「キーボード」で{'\n'}
+        「ライブ変換」をオフにすると、勝手に漢字にならず練習しやすくなります。
       </Text>
     </View>
   );
@@ -212,17 +251,21 @@ function PlayScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 次のお題に進んだら入力欄を空にする
+  // 次のお題に進んだとき・変換前に戻したときに、入力欄の中身を合わせる
   useEffect(() => {
-    if (game.value === '') inputRef.current?.clear();
-  }, [game.index, game.value]);
+    const el = inputRef.current as unknown as DomInput | null;
+    if (isWeb && el) el.value = game.value;
+    else if (game.value === '') inputRef.current?.clear();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [game.syncSeq]);
 
   if (game.finishedAt) {
     return <ResultScreen game={game} onRetry={onRetry} onMenu={onMenu} />;
   }
 
   const word = game.words[game.index];
-  const j = judge(word, game.value);
+  // 変換中は、変換する前の（最後に正しかった）入力で進み具合を表示する
+  const j = judge(word, game.converted ? game.lastGood : game.value);
   const elapsed = game.startedAt ? Math.max(0, now - game.startedAt) / 1000 : 0;
 
   let nextKey = '';
@@ -263,7 +306,10 @@ function PlayScreen({
             <Text>{j.rest.slice(1)}</Text>
           </Text>
         )}
-        <Text style={[styles.echo, game.invalid && styles.echoInvalid]} numberOfLines={1}>
+        <Text
+          style={[styles.echo, game.invalid && styles.echoInvalid, game.converted && styles.echoConverted]}
+          numberOfLines={1}
+        >
           {game.value || ' '}
         </Text>
       </Pressable>
@@ -274,6 +320,12 @@ function PlayScreen({
           {nextKey || ' '}
         </Text>
       </View>
+
+      {game.converted && (
+        <Text style={styles.warning}>
+          変換されています。そのまま確定すると、変換前のひらがなに戻ります
+        </Text>
+      )}
 
       {game.invalid && (
         <Text style={styles.warning}>まちがえた所まで消して、打ち直してください</Text>
@@ -450,6 +502,7 @@ const styles = StyleSheet.create({
   nextKeyWord: { fontSize: 32 },
   echo: { color: C.good, fontSize: 18, minHeight: 24 },
   echoInvalid: { color: '#ff6b81' },
+  echoConverted: { color: C.warn },
   warning: { color: C.warn, textAlign: 'center', fontSize: 14, marginTop: 4 },
   // fontSize 16 未満だと iPhone の Safari がフォーカス時にズームしてしまう
   hiddenInput: {

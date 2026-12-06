@@ -185,7 +185,7 @@ function useVisibleArea(): VisibleArea | null {
   return area;
 }
 
-export const APP_VERSION = 'v6';
+export const APP_VERSION = 'v7';
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>({ name: 'menu' });
